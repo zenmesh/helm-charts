@@ -1,154 +1,120 @@
 #!/usr/bin/env bash
 #
-# Optional: Render all example values for validation
-# Usage: RUN_HELM_EXAMPLE_MATRIX=1 ./scripts/ci/helm-lint-and-render.sh
+# Helm Lint and Render — the ONE check of every chart in this repository.
 #
-# Helm Lint and Render
-#
-# Purpose: Validate helm charts via lint and template rendering
+# Purpose: lint every chart and render it the way it is meant to be rendered.
+#   Run by CI (.github/workflows/ci.yml) and by the pre-push hook (.githooks/pre-push).
 #
 # Usage:
 #   ./scripts/ci/helm-lint-and-render.sh
 #
+# What it does:
+#   1. builds the dependencies of every chart that declares any (umbrella file://
+#      charts, and charts with repository dependencies);
+#   2. lints every chart under charts/;
+#   3. a chart whose defaults refuse to render — named in is_refusing below, with the
+#      message it must print — is checked twice: its defaults MUST refuse with that
+#      message (a refusal that stops happening is a check that stopped working), and
+#      it MUST render once the refusing feature is switched off by the override named
+#      beside it. Every other chart is rendered with its defaults.
+#
 # Exit codes:
-#   0: All charts valid
-#   1: One or more charts fail validation
-
-set -euo pipefail
+#   0: every chart passes
+#   1: one or more charts fail
+#
+# Optional (off by default):
+#   RUN_HELM_EXAMPLE_MATRIX=1   render the example values files, when the repository has them
+#   RUN_GUARDRAILS=1           registry and image-pull checks (warnings only)
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 RUN_GUARDRAILS="${RUN_GUARDRAILS:-0}"
 
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "Helm Charts Validation"
 if [ "$RUN_GUARDRAILS" = "1" ]; then
     echo "(Guardrails: STRICT MODE)"
 fi
-echo "Testing profiles: default, SaaS-like, demo"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
-
-# Check if helm is installed
 if ! command -v helm &> /dev/null; then
     echo "❌ Helm is not installed"
     exit 1
 fi
-
 echo "Helm version: $(helm version --short)"
 echo ""
 
-CHARTS=(
-    "charts/zen-lock"
-    "charts/zen-flow"
-    "charts/zen-gc"
-    "charts/zen-suite"
-)
-
 FAILED=0
+fail() { echo "  ❌ $*"; FAILED=$((FAILED + 1)); }
+ERR="$(mktemp)"
+trap 'rm -f "$ERR"' EXIT
+show() { sed 's/^/     /' "$ERR" | head -n 8; }
 
-for chart in "${CHARTS[@]}"; do
-    if [ ! -d "$chart" ]; then
-        echo "⚠️  Chart not found: $chart (skipping)"
-        continue
-    fi
+# the charts whose DEFAULT values refuse to render: the message each must print, and the
+# override that switches the refusing feature off so the rest of the chart can be rendered
+is_refusing() { [ "$1" = "zen-agent" ]; }
+refusal_message() { echo "bundle is required when agent.enrollment.enabled=true"; }
+override() { case "$1" in zen-agent) printf '%s\n' --set agent.enrollment.enabled=false ;; esac; }
 
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "Validating: $chart"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo ""
-
-    # Build dependencies for zen-suite (uses local file:// paths)
-    if [[ "$chart" == *"zen-suite"* ]]; then
-        echo "[0/2] Building dependencies for zen-suite..."
-        if ! helm dependency build "$chart"; then
-            echo "  ❌ Failed to build dependencies for zen-suite"
-            FAILED=$((FAILED + 1))
-            continue
-        fi
-        echo "✅ Dependencies built for zen-suite"
-        echo ""
-    elif [ -f "$chart/Chart.lock" ]; then
-        echo "[0/2] Updating chart dependencies..."
-        if helm dependency update "$chart" > /dev/null 2>&1; then
-            echo "✅ Dependencies updated"
-        else
-            echo "⚠️  Dependency update had warnings (continuing)"
-        fi
-        echo ""
-    fi
-
-    # Lint chart
-    echo "[1/2] Running helm lint..."
-    
-    if helm lint "$chart"; then
-        echo "✅ Lint passed for $chart"
-    else
-        echo "❌ Lint failed for $chart"
-        FAILED=$((FAILED + 1))
-    fi
-    echo ""
-
-    # Template render (matrix tests)
-    echo "[2/2] Running helm template (matrix tests)..."
-    
-    # zen-suite requires dependencies to be built before template rendering
-    if [[ "$chart" == *"zen-suite"* ]]; then
-        echo "  Building dependencies for zen-suite..."
-        if ! helm dependency build "$chart" > /dev/null 2>&1; then
-            echo "  ❌ Failed to build dependencies for zen-suite"
-            FAILED=$((FAILED + 1))
-            continue
-        fi
-        echo "  Testing zen-suite scenarios..."
-        
-        # Scenario 1: Default (all core enabled, integrations off)
-        if helm template test-release "$chart" > /dev/null 2>&1; then
-            echo "  ✅ Default scenario (all core enabled, integrations off)"
-        else
-            echo "  ❌ Default scenario failed"
-            FAILED=$((FAILED + 1))
-        fi
-        
-        # Scenario 2: Integration enabled (positive case)
-        if helm template test-release "$chart" --set integrations.observationsGc.enabled=true > /dev/null 2>&1; then
-            echo "  ✅ Integration enabled (positive case)"
-        else
-            echo "  ❌ Integration enabled scenario failed"
-            FAILED=$((FAILED + 1))
-        fi
-        
-        # Scenario 3: Negative case (integration enabled but zenGc disabled) - should fail
-        if helm template test-release "$chart" --set integrations.observationsGc.enabled=true --set zenGc.enabled=false > /dev/null 2>&1; then
-            echo "  ❌ Negative case should have failed (integration enabled but zenGc disabled)"
-            FAILED=$((FAILED + 1))
-        else
-            echo "  ✅ Negative case correctly failed (validation working)"
-        fi
-        
-        # Scenario 4: zenLead enabled
-        if helm template test-release "$chart" --set zenLead.enabled=true > /dev/null 2>&1; then
-            echo "  ✅ zenLead enabled scenario"
-        else
-            echo "  ❌ zenLead enabled scenario failed"
-            FAILED=$((FAILED + 1))
-        fi
-    else
-        # Other charts: test with default values
-        if helm template test-release "$chart" > /dev/null; then
-            echo "✅ Template render passed for $chart"
-        else
-            echo "❌ Template render failed for $chart"
-            FAILED=$((FAILED + 1))
-        fi
-    fi
-    echo ""
+CHARTS=()
+for chart in charts/*/; do
+    [ -f "$chart/Chart.yaml" ] && CHARTS+=("${chart%/}")
 done
 
-# Example values matrix (if enabled)
+echo "=== dependencies"
+for chart in "${CHARTS[@]}"; do
+    if grep -qs '^dependencies:' "$chart/Chart.yaml"; then
+        if helm dependency build "$chart" >"$ERR" 2>&1; then
+            echo "  ✅ $chart: dependencies built"
+        else
+            fail "$chart: dependencies could not be built"; show
+        fi
+    fi
+done
+echo ""
+
+for chart in "${CHARTS[@]}"; do
+    name="$(basename "$chart")"
+    echo "--- $name"
+    if helm lint "$chart" >"$ERR" 2>&1; then
+        echo "     lint: ok"
+    else
+        fail "$name: lint"; show
+    fi
+    if is_refusing "$name"; then
+        mapfile -t extra < <(override "$name")
+        if helm lint "$chart" "${extra[@]}" >"$ERR" 2>&1; then
+            echo "     lint with the refusing feature off: ok"
+        else
+            fail "$name: lint with ${extra[*]}"; show
+        fi
+        if helm template guard "$chart" >"$ERR" 2>&1; then
+            fail "$name rendered with its DEFAULTS — it must refuse ($(refusal_message))"
+        elif ! grep -qF "$(refusal_message)" "$ERR"; then
+            fail "$name refused with its defaults, but not with the expected message"; show
+        else
+            echo "     refuses with its defaults, as it must"
+        fi
+        if helm template guard "$chart" "${extra[@]}" >"$ERR" 2>&1; then
+            echo "     render with ${extra[*]}: ok"
+        else
+            fail "$name: render with ${extra[*]}"; show
+        fi
+    else
+        if helm template guard "$chart" >"$ERR" 2>&1; then
+            echo "     render: ok"
+        else
+            fail "$name: render"; show
+        fi
+    fi
+done
+rm -f "$ERR"
+echo ""
+
 if [ "${RUN_HELM_EXAMPLE_MATRIX:-0}" = "1" ]; then
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Example Values Matrix Validation"

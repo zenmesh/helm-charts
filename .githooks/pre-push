@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# zenmesh/helm-charts pre-push hook — the check CI runs, before the push: scripts/ci/helm-lint-and-render.sh.
+# One definition of the check. Enable it once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+bash scripts/ci/helm-lint-and-render.sh

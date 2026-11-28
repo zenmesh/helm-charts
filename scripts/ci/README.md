@@ -16,6 +16,7 @@ Validates Helm charts via lint and template rendering.
 **What it does:**
 - Runs `helm lint` on all charts
 - Renders templates with default values
+- Asserts that a chart whose defaults refuse to render keeps refusing (the agent chart without its install bundle), and renders it with that feature off
 - Validates example values (if `RUN_HELM_EXAMPLE_MATRIX=1`)
 - Optional guardrail checks (if `RUN_GUARDRAILS=1`)
 
