@@ -10,7 +10,8 @@
 #
 # What it does:
 #   1. builds the dependencies of every chart that declares any (umbrella file://
-#      charts, and charts with repository dependencies);
+#      charts, and charts with repository dependencies — adding each declared
+#      https repository to helm first, as a fresh machine knows none);
 #   2. lints every chart under charts/;
 #   3. a chart whose defaults refuse to render — named in is_refusing below, with the
 #      message it must print — is checked twice: its defaults MUST refuse with that
@@ -65,7 +66,27 @@ for chart in charts/*/; do
     [ -f "$chart/Chart.yaml" ] && CHARTS+=("${chart%/}")
 done
 
+# `helm dependency build` needs every repository a chart declares to be known to helm; a fresh
+# machine (a CI runner) knows none, so each declared https repository is added before the build.
+ensure_repositories() {
+    local urls known url name
+    urls="$(grep -hE '^[[:space:]]*repository:[[:space:]]*https?://' "${CHARTS[@]/%//Chart.yaml}" 2>/dev/null | sed -E 's/^[[:space:]]*repository:[[:space:]]*//' | sort -u)"
+    known="$(helm repo list 2>/dev/null || true)"
+    while IFS= read -r url; do
+        [ -n "$url" ] || continue
+        printf '%s\n' "$known" | grep -qF "$url" && continue
+        name="dep-$(printf '%s' "$url" | sed -E 's#^https?://([^/.]+).*#\1#')"
+        if helm repo add "$name" "$url" >/dev/null 2>&1; then
+            echo "  added the repository $url"
+        else
+            echo "  ⚠ could not add the repository $url"
+        fi
+    done <<< "$urls"
+    helm repo update >/dev/null 2>&1 || true
+}
+
 echo "=== dependencies"
+ensure_repositories
 for chart in "${CHARTS[@]}"; do
     if grep -qs '^dependencies:' "$chart/Chart.yaml"; then
         if helm dependency build "$chart" >"$ERR" 2>&1; then
