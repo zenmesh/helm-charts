@@ -1,5 +1,0 @@
-# Copyright 2026 Zen Mesh. All rights reserved.
-#
-
-{{- include "zen-lock.validateControllerLeaderElection" . }}
-{{- include "zen-lock.validateWebhookTLS" . }}

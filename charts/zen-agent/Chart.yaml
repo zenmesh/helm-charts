@@ -15,9 +15,9 @@ keywords:
   - cluster
   - saas
 
-home: https://github.com/zenmesh/zen-platform
+home: https://zen-mesh.io/docs
 sources:
-  - https://github.com/zenmesh/zen-platform
+  - https://zen-mesh.io/docs
 
 maintainers:
   - name: Zen Mesh Team
@@ -32,5 +32,5 @@ annotations:
     - Secret management for cluster credentials
   artifacthub.io/links: |
     - name: Documentation
-      url: https://github.com/zenmesh/zen-platform
+      url: https://zen-mesh.io/docs
 
